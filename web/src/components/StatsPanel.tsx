@@ -1,3 +1,4 @@
+import { memo } from "react";
 import type { PreviewStats } from "../types";
 
 function formatSeconds(seconds: number): string {
@@ -17,7 +18,7 @@ function formatMm3(mm3: number): string {
   return `${mm3.toLocaleString(undefined, { maximumFractionDigits: 0 })} mm³`;
 }
 
-export default function StatsPanel({ stats }: { stats: PreviewStats | null }) {
+function StatsPanel({ stats }: { stats: PreviewStats | null }) {
   if (!stats) {
     return <div className="stats-empty">No preview yet — adjust the design and the stats will appear here.</div>;
   }
@@ -49,3 +50,5 @@ export default function StatsPanel({ stats }: { stats: PreviewStats | null }) {
     </section>
   );
 }
+
+export default memo(StatsPanel);

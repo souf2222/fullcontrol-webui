@@ -1,3 +1,4 @@
+import { memo } from "react";
 import type { PresetSummary } from "../types";
 
 interface PresetGalleryProps {
@@ -6,7 +7,7 @@ interface PresetGalleryProps {
   onSelect: (id: string) => void;
 }
 
-export default function PresetGallery({ presets, busy, onSelect }: PresetGalleryProps) {
+function PresetGallery({ presets, busy, onSelect }: PresetGalleryProps) {
   return (
     <section className="card preset-card" aria-label="Presets">
       <h2>Presets</h2>
@@ -28,3 +29,5 @@ export default function PresetGallery({ presets, busy, onSelect }: PresetGallery
     </section>
   );
 }
+
+export default memo(PresetGallery);

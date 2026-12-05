@@ -1,3 +1,4 @@
+import { memo } from "react";
 import type { ViewportToggles } from "./Viewer3D";
 
 interface ToolbarProps {
@@ -18,7 +19,7 @@ const TOGGLE_LABELS: Array<{ key: keyof ViewportToggles; label: string }> = [
   { key: "autoRotate", label: "Spin" },
 ];
 
-export default function Toolbar({ toggles, onToggle, onReset, loading }: ToolbarProps) {
+function Toolbar({ toggles, onToggle, onReset, loading }: ToolbarProps) {
   return (
     <div className="toolbar" role="toolbar" aria-label="View options">
       {TOGGLE_LABELS.map(({ key, label }) => (
@@ -39,3 +40,5 @@ export default function Toolbar({ toggles, onToggle, onReset, loading }: Toolbar
     </div>
   );
 }
+
+export default memo(Toolbar);

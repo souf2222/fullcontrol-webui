@@ -1,6 +1,7 @@
+import { memo } from "react";
 import type { Diagnostics } from "../types";
 
-export default function DiagnosticsPanel({ diagnostics }: { diagnostics: Diagnostics | null }) {
+function DiagnosticsPanel({ diagnostics }: { diagnostics: Diagnostics | null }) {
   if (!diagnostics) {
     return (
       <section className="panel" aria-label="Diagnostics">
@@ -41,3 +42,5 @@ export default function DiagnosticsPanel({ diagnostics }: { diagnostics: Diagnos
     </section>
   );
 }
+
+export default memo(DiagnosticsPanel);

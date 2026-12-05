@@ -323,12 +323,44 @@ function silhouetteRadiusFn(profile: ProfilePointDesign[], heightMm: number) {
   };
 }
 
+/**
+ * Prepared, cached form of a validated design: validation, keyframe track,
+ * silhouette radius function and the (parsed) expression layers are all
+ * expensive to rebuild per call. Keyed on the design object identity — callers
+ * (App, SectionCanvas, Viewer3D) memoize the design, so a design that is
+ * unchanged across frames is parsed/validated once. Behavior is identical to
+ * re-validating on every call; only the re-computation is removed.
+ */
+interface PreparedDesign {
+  d: ReturnType<typeof validateDesign>;
+  track: KeyframeTrack;
+  radiusAt: (zMm: number) => number;
+  heightModulationExpr: Expr | null;
+  thetaWarpExpr: Expr | null;
+}
+
+const preparedCache = new WeakMap<MorphDesign, PreparedDesign>();
+
+/** Validate and precompute everything the generators need for `design`. */
+export function prepareDesign(design: MorphDesign): PreparedDesign {
+  const cached = preparedCache.get(design);
+  if (cached) return cached;
+  const d = validateDesign(design);
+  const track = new KeyframeTrack(d.keyframes, d.blendMode, d.blendExponent);
+  const radiusAt = silhouetteRadiusFn(d.profile, d.heightMm);
+  const heightModulationExpr = d.heightModulation !== null ? new Expr(d.heightModulation.expression) : null;
+  const thetaWarpExpr = d.thetaWarp !== null ? new Expr(d.thetaWarp.expression) : null;
+  const prepared = { d, track, radiusAt, heightModulationExpr, thetaWarpExpr };
+  preparedCache.set(design, prepared);
+  return prepared;
+}
+
 /** Generate the continuous toolpath point cloud for a morph-mesh design. */
 export function generatePoints(design: MorphDesign, resolution: "full" | "draft" = "full"): Point3[] {
   if (resolution !== "full" && resolution !== "draft") {
     throw new GeometryError(`resolution must be 'full' or 'draft', got ${String(resolution)}`);
   }
-  const d = validateDesign(design);
+  const { d, track, radiusAt, heightModulationExpr, thetaWarpExpr } = prepareDesign(design);
 
   let segmentsPerTurn = d.segmentsPerTurn;
   if (resolution === "draft") {
@@ -337,11 +369,7 @@ export function generatePoints(design: MorphDesign, resolution: "full" | "draft"
   }
 
   const nPoints = Math.ceil(d.totalTurns * segmentsPerTurn) + 1;
-  const radiusAt = silhouetteRadiusFn(d.profile, d.heightMm);
   const startAngleRad = (d.startAngleDeg * Math.PI) / 180.0;
-  const track = new KeyframeTrack(d.keyframes, d.blendMode, d.blendExponent);
-  const heightModulationExpr = d.heightModulation !== null ? new Expr(d.heightModulation.expression) : null;
-  const thetaWarpExpr = d.thetaWarp !== null ? new Expr(d.thetaWarp.expression) : null;
 
   const points: Point3[] = [];
   for (let i = 0; i < nPoints; i++) {
@@ -400,22 +428,17 @@ export function generatePoints(design: MorphDesign, resolution: "full" | "draft"
 /** The morphed cross-section at normalized height u (0..1). */
 export function sectionPoints(design: MorphDesign, u: number, samples: number = 128): Point3[] {
   if (samples < 3) throw new Error("section_points: samples must be >= 3");
-  const d = validateDesign(design);
+  const { d, track, radiusAt, heightModulationExpr, thetaWarpExpr } = prepareDesign(design);
   const clamped = Math.max(0.0, Math.min(1.0, u));
 
   const tTurn = clamped * d.totalTurns;
   const z = clamped * d.heightMm;
   const startAngleRad = (d.startAngleDeg * Math.PI) / 180.0;
-  const radiusAt = silhouetteRadiusFn(d.profile, d.heightMm);
   const R = radiusAt(z);
 
-  const track = new KeyframeTrack(d.keyframes, d.blendMode, d.blendExponent);
   const { radialFn, rotationDeg, scaleX, scaleY } = track.evaluate(clamped);
   const rotationTotalDeg = rotationDeg + continuousTwistDeg(d.twistPerTurnDeg, tTurn) + twistOscillationDeg(d.twistOscillation, clamped);
   const rotationTotalRad = (rotationTotalDeg * Math.PI) / 180.0;
-
-  const heightModulationExpr = d.heightModulation !== null ? new Expr(d.heightModulation.expression) : null;
-  const thetaWarpExpr = d.thetaWarp !== null ? new Expr(d.thetaWarp.expression) : null;
 
   const points: Point3[] = [];
   for (let j = 0; j < samples; j++) {
