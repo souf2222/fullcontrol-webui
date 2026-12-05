@@ -73,7 +73,12 @@ export default function Viewer3D({ payload, toggles, resetNonce, design = null, 
   // Render-on-demand: the RAF loop only renders when something changed
   // (controls change, payload/rings/toggles/resize/reset) or auto-rotate is
   // on — an idle viewer costs ~zero CPU/GPU instead of a constant 60fps loop.
-  const needsRenderRef = useRef(true);
+  // Starts false on purpose: the content effects below all mark dirty in the
+  // same commit that flips `mounted`, before the first RAF frame runs, so the
+  // first mount renders the full scene exactly once. Rendering an empty
+  // grid-only frame first would compile the line programs and rasterize the
+  // grid twice (a second long task for zero visual change).
+  const needsRenderRef = useRef(false);
   const markDirty = () => {
     needsRenderRef.current = true;
   };
@@ -137,6 +142,12 @@ export default function Viewer3D({ payload, toggles, resetNonce, design = null, 
     controls.minDistance = 5;
     controls.maxDistance = 3000;
     controls.target.set(0, 40, 0);
+    // OrbitControls initializes its internal _lastPosition/_lastTargetPosition
+    // trackers as empty vectors, so the first update() always reports the
+    // camera as "moved" and dispatches a change event. Run one update now —
+    // before the change listener is attached below — to sync the trackers, so
+    // the first RAF frame doesn't render a spurious empty scene.
+    controls.update();
     controlsRef.current = controls;
 
     const grid = new GridHelper(200, 20, 0x334155, 0x1e293b);
@@ -470,6 +481,10 @@ export default function Viewer3D({ payload, toggles, resetNonce, design = null, 
 
   // --- toggles ---
   useEffect(() => {
+    // Pre-mount commits have no scene refs yet; marking dirty here would queue
+    // a grid-only first frame before the real content commit (the setup effect
+    // starts the RAF loop with needsRenderRef already true). Skip until mounted.
+    if (!mounted) return;
     const pathsGroup = pathsGroupRef.current;
     if (pathsGroup) {
       for (const child of pathsGroup.children) {
