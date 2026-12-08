@@ -1,15 +1,20 @@
-import { useEffect, useMemo, useRef, useState } from "react";
+import { lazy, Suspense, useCallback, useEffect, useMemo, useState } from "react";
 import Editor from "./components/Editor";
 import ErrorBoundary from "./components/ErrorBoundary";
 import PresetGallery from "./components/PresetGallery";
-import Viewer3D, { type ViewportToggles } from "./components/Viewer3D";
+import type { ViewportToggles } from "./components/Viewer3D";
 import Toolbar from "./components/Toolbar";
 import StatsPanel from "./components/StatsPanel";
 import DiagnosticsPanel from "./components/DiagnosticsPanel";
 import { fetchGenerators, fetchPreset, fetchPresets, fetchPrinters, postExportGcode, postPreview } from "./api";
 import { projectToDesign } from "./lib/projectDesign";
-import { draftToPayload, disagreement as draftDisagreement, localDraft, statsFromDraft, type LocalDraft } from "./lib/localDraft";
+import { draftToPayload, disagreement as draftDisagreement, localDraft, statsFromDraft } from "./lib/localDraft";
 import type { GeneratorInfo, PresetSummary, PreviewPayload, PrinterInfo, Project } from "./types";
+
+// Lazy: three.js is the bulk of the bundle; keeping it out of the initial
+// chunk lets React mount and the local draft apply immediately. The viewer
+// pops in once the chunk loads — the container keeps the same layout.
+const Viewer3D = lazy(() => import("./components/Viewer3D"));
 
 const STORAGE_KEY = "mesh-studio:project:v1";
 
@@ -67,7 +72,10 @@ export default function App() {
   const [printers, setPrinters] = useState<PrinterInfo[]>([]);
   const [presets, setPresets] = useState<PresetSummary[]>([]);
   const [serverPreview, setServerPreview] = useState<PreviewPayload | null>(null);
-  const [draft, setDraft] = useState<LocalDraft | null>(null);
+  // The local draft is a pure function of the project — derive it during
+  // render (never in an effect) so the badge/viewer update in the same pass
+  // as the edit, without racing the lazy viewer's mount effects.
+  const [serverAppliedKey, setServerAppliedKey] = useState<typeof serverDeps | null>(null);
   const [disagreementText, setDisagreementText] = useState<string | null>(null);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -93,29 +101,6 @@ export default function App() {
     fetchPresets().then(setPresets).catch(() => setPresets([]));
   }, []);
 
-  // --- local draft: synchronous, cheap; the viewer renders this immediately ---
-  const draftDeps = useMemo(
-    () => ({
-      generatorId: project.generator.id,
-      shape: project.shape,
-      path: project.path,
-      morphShape: project.morphShape,
-    }),
-    [project.generator.id, project.shape, project.path, project.morphShape],
-  );
-
-  useEffect(() => {
-    setDraft(localDraft(project));
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [draftDeps]);
-
-  // Mirror the draft into a ref so the debounced server effect can compare
-  // against the same design the user just edited.
-  const draftRef = useRef<LocalDraft | null>(null);
-  useEffect(() => {
-    draftRef.current = draft;
-  }, [draft]);
-
   // --- debounced server reconciliation: full resolution, ~300ms after the last edit ---
   // Keyed on the geometry/extrusion-relevant fields so editing the name or
   // notes does not fire a server request.
@@ -130,7 +115,32 @@ export default function App() {
     [project.generator.id, project.shape, project.path, project.extrusion, project.morphShape],
   );
 
+  // --- local draft: synchronous, cheap; the viewer renders this immediately ---
+  const draftDeps = useMemo(
+    () => ({
+      generatorId: project.generator.id,
+      shape: project.shape,
+      path: project.path,
+      morphShape: project.morphShape,
+    }),
+    [project.generator.id, project.shape, project.path, project.morphShape],
+  );
+  const localDraftMemo = useMemo(
+    () => localDraft(project),
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [draftDeps],
+  );
+  // The local draft is shown until the server preview for the same design is
+  // applied. Editing the geometry re-derives it in the same render pass.
+  const draft = serverAppliedKey === serverDeps ? null : localDraftMemo;
+
+  const memoizedDraft = localDraftMemo;
   useEffect(() => {
+    const key = serverDeps;
+    // The draft for this request is the memoized one — it was derived from
+    // the same project the request is made for. Reusing it avoids a second
+    // 40k-point draft generation on the same thread that swaps the payload.
+    const draft = memoizedDraft;
     const controller = new AbortController();
     let cancelled = false;
     const timer = setTimeout(async () => {
@@ -140,13 +150,12 @@ export default function App() {
         if (cancelled) return;
         setServerPreview(payload);
         setDisagreementText(null);
-        const draft = draftRef.current;
         if (draft) {
           const disagreement = draftDisagreement(draft, payload);
           if (disagreement) setDisagreementText(disagreement);
         }
         // The server payload replaces the local draft.
-        setDraft(null);
+        setServerAppliedKey(key);
         setError(null);
       } catch (e) {
         if (cancelled) return;
@@ -173,7 +182,7 @@ export default function App() {
     }
   }, [project]);
 
-  const loadPreset = async (id: string) => {
+  const loadPreset = useCallback(async (id: string) => {
     setPresetBusy(true);
     try {
       const preset = await fetchPreset(id);
@@ -184,9 +193,9 @@ export default function App() {
     } finally {
       setPresetBusy(false);
     }
-  };
+  }, []);
 
-  const downloadGcode = async () => {
+  const downloadGcode = useCallback(async () => {
     setExporting(true);
     setExportError(null);
     try {
@@ -197,14 +206,14 @@ export default function App() {
     } finally {
       setExporting(false);
     }
-  };
+  }, [project]);
 
-  const exportProject = () => {
+  const exportProject = useCallback(() => {
     const blob = new Blob([JSON.stringify(project, null, 2)], { type: "application/json" });
     downloadBlob(blob, `${slug(project.name)}.json`);
-  };
+  }, [project]);
 
-  const importProject = async (file: File) => {
+  const importProject = useCallback(async (file: File) => {
     try {
       const text = await file.text();
       const data = JSON.parse(text) as Project;
@@ -216,18 +225,37 @@ export default function App() {
     } catch (e) {
       setError(e instanceof Error ? e.message : "Could not read that file.");
     }
-  };
+  }, []);
 
-  const toggle = (key: keyof ViewportToggles) => {
+  const toggle = useCallback((key: keyof ViewportToggles) => {
     setToggles((t) => ({ ...t, [key]: !t[key] }));
-  };
+  }, []);
+
+  const resetView = useCallback(() => setResetNonce((n) => n + 1), []);
 
   // --- derived viewer data ---
   const design = useMemo(() => projectToDesign(project), [project.shape, project.path, project.morphShape, project.generator.id]);
   const viewerPayload = useMemo(() => {
     if (draft) return draftToPayload(draft, project);
     return serverPreview;
-  }, [draft, serverPreview, project]);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [draft, serverPreview, project.generator.id, project.generator.version]);
+  // Stats are read by the panel, so keep them fresh on extrusion edits —
+  // but not on the name/notes edits (extrusion fields are the only extra
+  // inputs beyond the draft itself).
+  const statsDeps = useMemo(
+    () => ({
+      widthMm: project.extrusion.widthMm,
+      heightMm: project.extrusion.heightMm,
+      printSpeedMmS: project.extrusion.printSpeedMmS,
+    }),
+    [project.extrusion.widthMm, project.extrusion.heightMm, project.extrusion.printSpeedMmS],
+  );
+  const stats = useMemo(
+    () => (draft ? statsFromDraft(draft, project) : serverPreview?.stats ?? null),
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [draft, serverPreview, statsDeps],
+  );
 
   return (
     <div className="app">
@@ -266,12 +294,22 @@ export default function App() {
               </div>
             }
           >
-            <Viewer3D payload={viewerPayload} toggles={toggles} resetNonce={resetNonce} design={design} scrubberU={scrubberU} />
+            <Suspense
+              fallback={
+                <div className="viewer-3d viewer-unavailable" aria-label="3D toolpath preview" role="status">
+                  <div className="viewer-unavailable-inner">
+                    <p className="viewer-unavailable-title">Loading 3D viewer…</p>
+                  </div>
+                </div>
+              }
+            >
+              <Viewer3D payload={viewerPayload} toggles={toggles} resetNonce={resetNonce} design={design} scrubberU={scrubberU} />
+            </Suspense>
           </ErrorBoundary>
           <Toolbar
             toggles={toggles}
             onToggle={toggle}
-            onReset={() => setResetNonce((n) => n + 1)}
+            onReset={resetView}
             loading={loading}
           />
           {draft && (
@@ -310,7 +348,7 @@ export default function App() {
           </div>
         </div>
         <div className="bottom-bar">
-          <StatsPanel stats={draft ? statsFromDraft(draft, project) : serverPreview?.stats ?? null} />
+          <StatsPanel stats={stats} />
           <DiagnosticsPanel diagnostics={serverPreview?.diagnostics ?? null} />
         </div>
       </main>

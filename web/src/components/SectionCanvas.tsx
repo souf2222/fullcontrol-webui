@@ -15,6 +15,19 @@ import { useEffect, useMemo, useRef, useState } from "react";
 import { sectionPoints } from "../lib/geometry/pipeline";
 import { continuousTwistDeg } from "../lib/geometry/twist";
 import { KeyframeTrack } from "../lib/geometry/morph";
+
+/** Cache keyed on design identity — the track is pure and immutable, and a
+ * scrubber tick re-renders this component on every frame. Same construction
+ * as before (`new KeyframeTrack(design.keyframes)`), so behavior is unchanged. */
+const trackCache = new WeakMap<MorphDesign, KeyframeTrack>();
+function trackFor(design: MorphDesign): KeyframeTrack {
+  let t = trackCache.get(design);
+  if (!t) {
+    t = new KeyframeTrack(design.keyframes);
+    trackCache.set(design, t);
+  }
+  return t;
+}
 import { fitFourier, evaluateFitted, type DrawPoint, type FitResult } from "../lib/geometry/fit";
 import type { MorphDesign, Point3 } from "../lib/geometry/pipeline";
 import type { FourierShape } from "../types";
@@ -98,7 +111,7 @@ export default function SectionCanvas({
     const clamped = Math.max(0, Math.min(1, u));
     const totalTurns = design.heightMm / design.risePerTurnMm;
     const tTurn = clamped * totalTurns;
-    const track = new KeyframeTrack(design.keyframes);
+    const track = trackFor(design);
     const { segmentIndex, easedT, rotationDeg } = track.evaluate(clamped);
     const rotationTotalDeg = rotationDeg + continuousTwistDeg(design.twistPerTurnDeg ?? 0, tTurn);
 

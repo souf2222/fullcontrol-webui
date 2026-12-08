@@ -1,4 +1,4 @@
-import { useMemo, useState } from "react";
+import { memo, useCallback, useMemo, useState } from "react";
 import type { GeneratorInfo, FourierShape, PrinterInfo, ProfilePoint, Project, MorphShape } from "../types";
 import NumberField from "./NumberField";
 import MorphSection from "./MorphSection";
@@ -101,7 +101,7 @@ interface EditorProps {
   onScrubberChange: (u: number) => void;
 }
 
-export default function Editor({
+function Editor({
   project,
   onChange,
   generators,
@@ -116,7 +116,35 @@ export default function Editor({
   const [selectedKeyframe, setSelectedKeyframe] = useState(0);
   const [drawMode, setDrawMode] = useState(false);
 
-  const applyDrawnShape = (shape: FourierShape) => {
+  // Stable identities for the memoized sub-editors (MorphSection): callbacks
+  // are recreated per project change, never per scrubber/toggle tick.
+  const set = useCallback(
+    (patch: Partial<Project>) => onChange({ ...project, ...patch }),
+    [project, onChange],
+  );
+  const setShape = useCallback(
+    (patch: Partial<Project["shape"]>) => set({ shape: { ...project.shape, ...patch } }),
+    [set, project.shape],
+  );
+  const setPattern = useCallback(
+    (patch: Partial<Project["pattern"]>) => set({ pattern: { ...project.pattern, ...patch } }),
+    [set, project.pattern],
+  );
+  const setPath = useCallback(
+    (patch: Partial<Project["path"]>) => set({ path: { ...project.path, ...patch } }),
+    [set, project.path],
+  );
+  const setExtrusion = useCallback(
+    (patch: Partial<Project["extrusion"]>) => set({ extrusion: { ...project.extrusion, ...patch } }),
+    [set, project.extrusion],
+  );
+
+  const handleMorphChange = useCallback(
+    (ms: MorphShape) => set({ morphShape: ms }),
+    [set],
+  );
+
+  const applyDrawnShape = useCallback((shape: FourierShape) => {
     const ms = project.morphShape;
     if (!ms) return;
     const keyframes = [...ms.keyframes];
@@ -124,13 +152,7 @@ export default function Editor({
     keyframes[sel] = { ...keyframes[sel], shape };
     onChange({ ...project, morphShape: { ...ms, keyframes } });
     setDrawMode(false);
-  };
-
-  const set = (patch: Partial<Project>) => onChange({ ...project, ...patch });
-  const setShape = (patch: Partial<Project["shape"]>) => set({ shape: { ...project.shape, ...patch } });
-  const setPattern = (patch: Partial<Project["pattern"]>) => set({ pattern: { ...project.pattern, ...patch } });
-  const setPath = (patch: Partial<Project["path"]>) => set({ path: { ...project.path, ...patch } });
-  const setExtrusion = (patch: Partial<Project["extrusion"]>) => set({ extrusion: { ...project.extrusion, ...patch } });
+  }, [project, onChange, selectedKeyframe]);
   const isMorph = project.generator.id === "morph-mesh";
   const morphDesign = useMemo(() => projectToDesign(project), [project]);
 
@@ -216,7 +238,7 @@ export default function Editor({
                 morphShape={project.morphShape}
                 selected={selectedKeyframe}
                 onSelectChange={setSelectedKeyframe}
-                onChange={(ms) => set({ morphShape: ms })}
+                onChange={handleMorphChange}
               />
             </>
           ) : (
@@ -302,3 +324,5 @@ export default function Editor({
     </div>
   );
 }
+
+export default memo(Editor);
